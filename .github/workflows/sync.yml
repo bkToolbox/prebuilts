@@ -1,0 +1,76 @@
+name: Sync Prebuilts
+
+on:
+  workflow_dispatch:
+  repository_dispatch:
+    types:
+      - sync-prebuilts
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-prebuilts-17.2
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout prebuilts
+        uses: actions/checkout@v4
+        with:
+          ref: "17.2"
+          fetch-depth: 0
+
+      - name: Download and verify latest 17.2 releases
+        run: |
+          set -euo pipefail
+          STAGE="$(mktemp -d)"
+          trap 'rm -rf "$STAGE"' EXIT
+
+          fetch_asset() {
+            local repo="$1"
+            local asset="$2"
+            local dest_name="$3"
+            local base="https://github.com/bkToolbox/${repo}/releases/download/17.2-latest"
+            if ! curl -fsSL "${base}/${asset}.sha256" -o "${STAGE}/${asset}.sha256"; then
+              echo "Skipping ${repo}: 17.2-latest release not available yet"
+              return 1
+            fi
+            curl -fsSL "${base}/${asset}" -o "${STAGE}/${asset}"
+            (cd "${STAGE}" && sha256sum -c "${asset}.sha256")
+            chmod 755 "${STAGE}/${asset}"
+            mkdir -p linux-x86/bin
+            mv -f "${STAGE}/${asset}" "linux-x86/bin/${dest_name}"
+            return 0
+          }
+
+          if fetch_asset uni uni-linux-x86 uni; then
+            ./linux-x86/bin/uni --help >/dev/null
+          fi
+
+          if fetch_asset n2 n2-linux-x86 n2; then
+            ./linux-x86/bin/n2 --help | grep -q -- '--parallelism-file'
+            DLIST="$(./linux-x86/bin/n2 -d list || true)"
+            printf '%s\n' "$DLIST" | grep -q 'assumeexisting'
+            printf '%s\n' "$DLIST" | grep -q 'except API validation outputs'
+          fi
+
+          if [ -d linux-x86/bin ] && [ -n "$(ls -A linux-x86/bin 2>/dev/null)" ]; then
+            sha256sum linux-x86/bin/* | LC_ALL=C sort -k2 > SHA256SUMS
+            cat SHA256SUMS
+          fi
+
+      - name: Commit and push if updated
+        run: |
+          set -euo pipefail
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Prebuilts are already up to date."
+            exit 0
+          fi
+          git config user.name "Jelly10086"
+          git config user.email "Oo40469600@outlook.com"
+          git commit -m "prebuilts: sync 17.2-latest linux-x86 binaries"
+          git push origin HEAD:refs/heads/17.2
